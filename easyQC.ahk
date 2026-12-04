@@ -1705,23 +1705,13 @@ clickLogo() {
 		if (windowAt(x, y) != win)
 			return "Something is covering the b&g logo, so easyQC can't click it. Move it out of the way, then press print all again."
 	}
-	if !WinActive(win) {
-		WinActivate(win)
-		Sleep(100)
-	}
 	CoordMode("Mouse", "Screen")
 	MouseGetPos(&mouseX, &mouseY)
-	MouseMove(x, y, 0)
-	Sleep(50)
-	Click("Down")
-	Sleep(80)
-	Click("Up")
-	Sleep(300)
-	; the b&g window doesn't answer messages while it handles the click, so this waits until it's done.
-	; the mouse stays on the logo until then, some programs check where it is when they handle the click
-	responded := DllCall("SendMessageTimeout", "Ptr", win, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt", 0, "UInt", 60000, "Ptr*", 0) ; WM_NULL
+	Click(x, y) ; move, press and release in one go, so moving the mouse at the same time can't get in between
 	MouseMove(mouseX, mouseY, 0)
-	if !responded
+	Sleep(200)
+	; the b&g window doesn't answer messages while it handles the click, so this waits until it's done
+	if !DllCall("SendMessageTimeout", "Ptr", win, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt", 0, "UInt", 60000, "Ptr*", 0) ; WM_NULL
 		return "The b&g program stopped responding. Check it and the printer, then press print all again."
 	return ""
 }
