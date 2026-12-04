@@ -1644,9 +1644,7 @@ printAllClick() {
 		}
 		if (problem == "") {
 			cores.jobsSeen := true
-			; one click can send more than one job, wait until they stop coming. this wait and the two
-			; 300ms timers also give the b&g program time after printing: clicked sooner it ignores the click
-			Loop 10
+			Loop 10 ; one click can send more than one job, wait until they stop coming
 				if !waitPrintJob(jobs, 1000)
 					break
 		}
@@ -1711,7 +1709,7 @@ clickLogo() {
 	MouseGetPos(&mouseX, &mouseY)
 	Click(x, y) ; move, press and release in one go, so moving the mouse at the same time can't get in between
 	MouseMove(mouseX, mouseY, 0)
-	Sleep(100)
+	Sleep(200)
 	; the b&g window doesn't answer messages while it handles the click, so this waits until it's done
 	if !DllCall("SendMessageTimeout", "Ptr", win, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt", 0, "UInt", 60000, "Ptr*", 0) ; WM_NULL
 		return "The b&g program stopped responding. Check it and the printer, then press print all again."
@@ -1756,7 +1754,7 @@ waitPrintJob(jobs, ms) {
 			return true
 		if (A_TickCount - start >= ms)
 			return false
-		Sleep(50)
+		Sleep(100)
 	}
 }
 
