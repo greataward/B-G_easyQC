@@ -163,6 +163,7 @@ cores := {
 	bulkCheck: false,
 	printingAll: false, ; print all is clicking the logo for every checked roll
 	stopRequested: false,
+	jobsSeen: false,    ; print all has seen a print job for one of its clicks this run
 	printedAll: 0,
 	toPrintAll: 0,
 	lockGuis: [],    ; controls turned off while printing all
@@ -1613,20 +1614,46 @@ onCoresPrintAll(*) {
 	setCoresPaused(false)
 	if !writeCoreRoll(cores.listGui.GetNext(0, "Checked"))
 		return
-	cores.printedAll := 0, cores.toPrintAll := count
+	cores.printedAll := 0, cores.toPrintAll := count, cores.jobsSeen := false
 	setPrintingAll(true)
 	updateCoresStatus()
 	SetTimer(printAllClick, -300)
 }
 
-; click the logo for the roll in the csv, then give the b&g program time to read it before the next roll
+; click the logo for the roll in the csv, then wait for its print job in the windows print queue before
+; the next roll, so a click the b&g program missed can't get a roll marked sent without printing it
 printAllClick() {
 	if (cores.stopRequested || !cores.current)
 		return stopPrintAll()
+	row := cores.rows[cores.current]
+	jobs := watchPrintJobs() ; 0 when the print queue can't be watched, then only the delay is used
 	problem := clickLogo()
+	if (problem == "" && jobs) {
+		if !waitPrintJob(jobs, cores.jobsSeen ? 6000 : 15000) {
+			if (!cores.jobsSeen) ; no job for the first roll either, so maybe the queue can't be watched here
+				problem := Format("easyQC clicked the b&g logo for {} roll {}, but no print job showed up in the Windows print queue.`n`n"
+					. "If it didn't print, check the b&g program and the printer, then press print all again.`n"
+					. "If it did print, easyQC can't see the print queue on this computer, so use start and click the logo yourself for now.",
+					SubStr(row.upc, -4), row.roll)
+			else { ; the b&g program missed the click, try once more
+				problem := clickLogo()
+				if (problem == "" && !waitPrintJob(jobs, 15000))
+					problem := Format("The b&g program didn't print {} roll {}, even after a second click. Check it and the printer, then press print all again.",
+						SubStr(row.upc, -4), row.roll)
+			}
+		}
+		if (problem == "") {
+			cores.jobsSeen := true
+			Loop 10 ; one click can send more than one job, wait until they stop coming
+				if !waitPrintJob(jobs, 1000)
+					break
+		}
+	}
+	if (jobs)
+		stopWatchingPrintJobs(jobs)
 	if (problem != "")
 		return stopPrintAll(problem)
-	SetTimer(printAllNext, -(IsInteger(coreData.delay.value) ? coreData.delay.value : 1500))
+	SetTimer(printAllNext, jobs ? -300 : -(IsInteger(coreData.delay.value) ? coreData.delay.value : 1500))
 }
 
 printAllNext() {
@@ -1678,15 +1705,74 @@ clickLogo() {
 		if (windowAt(x, y) != win)
 			return "Something is covering the b&g logo, so easyQC can't click it. Move it out of the way, then press print all again."
 	}
+	if !WinActive(win) {
+		WinActivate(win)
+		Sleep(100)
+	}
 	CoordMode("Mouse", "Screen")
 	MouseGetPos(&mouseX, &mouseY)
-	Click(x, y)
+	MouseMove(x, y, 0)
+	Sleep(50)
+	Click("Down")
+	Sleep(80)
+	Click("Up")
+	Sleep(300)
+	; the b&g window doesn't answer messages while it handles the click, so this waits until it's done.
+	; the mouse stays on the logo until then, some programs check where it is when they handle the click
+	responded := DllCall("SendMessageTimeout", "Ptr", win, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt", 0, "UInt", 60000, "Ptr*", 0) ; WM_NULL
 	MouseMove(mouseX, mouseY, 0)
-	Sleep(200)
-	; the b&g window doesn't answer messages while it handles the click, so this waits until it's done
-	if !DllCall("SendMessageTimeout", "Ptr", win, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt", 0, "UInt", 60000, "Ptr*", 0) ; WM_NULL
+	if !responded
 		return "The b&g program stopped responding. Check it and the printer, then press print all again."
 	return ""
+}
+
+; watches every printer in the windows print queue for new jobs, 0 when none can be watched
+watchPrintJobs() {
+	flags := 0x2 | 0x4 ; PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
+	DllCall("winspool.drv\EnumPrintersW", "UInt", flags, "Ptr", 0, "UInt", 4, "Ptr", 0, "UInt", 0, "UInt*", &size := 0, "UInt*", &count := 0)
+	if (size == 0)
+		return 0
+	info := Buffer(size)
+	if !DllCall("winspool.drv\EnumPrintersW", "UInt", flags, "Ptr", 0, "UInt", 4, "Ptr", info, "UInt", size, "UInt*", &size, "UInt*", &count)
+		return 0
+	jobs := []
+	Loop count {
+		name := StrGet(NumGet(info, (A_Index - 1) * A_PtrSize * 3, "Ptr")) ; PRINTER_INFO_4: name, server, attributes
+		if !DllCall("winspool.drv\OpenPrinterW", "Str", name, "Ptr*", &printer := 0, "Ptr", 0)
+			continue
+		change := DllCall("winspool.drv\FindFirstPrinterChangeNotification", "Ptr", printer, "UInt", 0x100, "UInt", 0, "Ptr", 0, "Ptr") ; PRINTER_CHANGE_ADD_JOB
+		if (change == 0 || change == -1) {
+			DllCall("winspool.drv\ClosePrinter", "Ptr", printer)
+			continue
+		}
+		jobs.Push({ printer: printer, change: change })
+	}
+	return jobs.Length ? jobs : 0
+}
+
+; true once a print job was added to any watched printer, false after ms without one
+waitPrintJob(jobs, ms) {
+	start := A_TickCount
+	Loop {
+		added := false
+		for i, watch in jobs
+			if (DllCall("WaitForSingleObject", "Ptr", watch.change, "UInt", 0) == 0) {
+				DllCall("winspool.drv\FindNextPrinterChangeNotification", "Ptr", watch.change, "UInt*", 0, "Ptr", 0, "Ptr", 0)
+				added := true
+			}
+		if (added)
+			return true
+		if (A_TickCount - start >= ms)
+			return false
+		Sleep(100)
+	}
+}
+
+stopWatchingPrintJobs(jobs) {
+	for i, watch in jobs {
+		DllCall("winspool.drv\FindClosePrinterChangeNotification", "Ptr", watch.change)
+		DllCall("winspool.drv\ClosePrinter", "Ptr", watch.printer)
+	}
 }
 
 ; the top level window at a point on the screen
