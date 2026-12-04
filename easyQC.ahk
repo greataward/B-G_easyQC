@@ -144,6 +144,8 @@ coreData := {
 	logoY1: { value: "" },
 	logoX2: { value: "" },
 	logoY2: { value: "" },
+	logoW: { value: "" }, ; size of the b&g window, to tell it apart from the program's other windows
+	logoH: { value: "" },
 }
 setupForIni(coreData, "cores")
 
@@ -159,6 +161,11 @@ cores := {
 	logoCountdown: 0,
 	allState: 0,     ; the all box: 1 every roll checked, 0 none, -1 some
 	bulkCheck: false,
+	printingAll: false, ; print all is clicking the logo for every checked roll
+	stopRequested: false,
+	printedAll: 0,
+	toPrintAll: 0,
+	lockGuis: [],    ; controls turned off while printing all
 }
 
 csv := { }
@@ -722,6 +729,7 @@ setupCoresTab(tabNum) {
 	reloadButton.OnEvent("Click", onCoresReload)
 	openButton := myGui.AddButton("x+5 yp w65 h26 -TabStop", "open")
 	openButton.OnEvent("Click", onCoresOpen)
+	cores.lockGuis.Push(reloadButton, openButton)
 
 	; ==== ROLLS ====
 	myGui.AddGroupBox("xs w330 h238 cBlue Section", "rolls")
@@ -746,12 +754,16 @@ setupCoresTab(tabNum) {
 	cores.pauseButton := myGui.AddButton("x+5 yp w65 h26 -TabStop", "pause")
 	cores.pauseButton.OnEvent("Click", onCoresPause)
 
-	; ==== LOGO AREA ====
+	; ==== LOGO AREA / PRINT ALL ====
 	myGui.SetFont("s8")
 	logoButton := myGui.AddButton("xs y+14 h22 -TabStop", "set logo area")
 	logoButton.OnEvent("Click", onCoresSetLogo)
-	cores.logoGui := myGui.AddText("x+8 yp+4 w220 cGray", "")
+	cores.logoGui := myGui.AddText("x+8 yp+4 w110 cGray", "")
 	updateLogoText()
+	myGui.SetFont("s10")
+	cores.printAllButton := myGui.AddButton("xs+230 yp-6 w100 h26 -TabStop", "print all")
+	cores.printAllButton.OnEvent("Click", onCoresPrintAll)
+	cores.lockGuis.Push(cores.allGui, coreData.initials.gui, startButton, backButton, cores.pauseButton, logoButton)
 	myGui.SetFont("s14")
 	myGui.MarginY := 11
 
@@ -1276,7 +1288,7 @@ cleanCell(value, digits := 0) {
 coresSection() => "cores_" . cores.order
 
 onCoresDoubleClick(lv, rowNum) {
-	if (rowNum == 0)
+	if (rowNum == 0 || cores.printingAll)
 		return
 	flushLogoClick()
 	writeCoreRoll(rowNum)
@@ -1449,6 +1461,11 @@ logoHit(x, y, win) {
 updateCoresStatus() {
 	if (Tab.value != cores.tabNum)
 		return
+	if (cores.printingAll && cores.current) {
+		row := cores.rows[cores.current]
+		return statusBar.SetText(Format("Printing {} of {}: {} roll {} (esc stops)",
+			cores.printedAll + 1, cores.toPrintAll, SubStr(row.upc, -4), row.roll))
+	}
 	if (!cores.current) {
 		msg := tabStatusMessages[cores.tabNum]
 		if (cores.rows.Length)
@@ -1481,7 +1498,7 @@ logoCountdownTick() {
 	ToolTip()
 	CoordMode("Mouse", "Screen")
 	MouseGetPos(&x, &y, &win)
-	try WinGetPos(&winX, &winY,,, win)
+	try WinGetPos(&winX, &winY, &winW, &winH, win)
 	catch {
 		SetTimer(logoCountdownTick, 0)
 		return MsgBox("Couldn't read the window under the mouse, try again.")
@@ -1506,7 +1523,7 @@ logoCountdownTick() {
 	try exe := WinGetProcessName(win)
 	try cls := WinGetClass(win)
 	try title := WinGetTitle(win)
-	values := { logoExe: exe, logoClass: cls,
+	values := { logoExe: exe, logoClass: cls, logoW: winW, logoH: winH,
 		logoX1: Min(x, cores.logoCorner.x), logoY1: Min(y, cores.logoCorner.y),
 		logoX2: Max(x, cores.logoCorner.x), logoY2: Max(y, cores.logoCorner.y) }
 	for key, value in values.OwnProps() {
@@ -1525,14 +1542,28 @@ updateLogoText() {
 	if (coreData.logoX2.value == "")
 		cores.logoGui.Value := "logo area not set"
 	else
-		cores.logoGui.Value := "logo area set (" . (coreData.logoExe.value != "" ? coreData.logoExe.value : coreData.logoClass.value) . ")"
+		cores.logoGui.Value := "logo area set"
 }
 
+; the b&g window with the logo: same program, and the same size as when the logo area was set
 findLogoWindow() {
 	if (coreData.logoExe.value != "")
-		return WinExist("ahk_exe " . coreData.logoExe.value)
-	if (coreData.logoClass.value != "")
-		return WinExist("ahk_class " . coreData.logoClass.value)
+		criteria := "ahk_exe " . coreData.logoExe.value
+	else if (coreData.logoClass.value != "")
+		criteria := "ahk_class " . coreData.logoClass.value
+	else
+		return 0
+	for i, win in WinGetList(criteria) {
+		if (win == myGui.Hwnd)
+			continue
+		if (coreData.logoW.value == "") ; logo area set before the size was saved
+			return win
+		try {
+			WinGetPos(,, &w, &h, win)
+			if (Abs(w - coreData.logoW.value) <= 2 && Abs(h - coreData.logoH.value) <= 2)
+				return win
+		}
+	}
 	return 0
 }
 
@@ -1552,6 +1583,116 @@ offerAdminRestart() {
 	catch
 		return MsgBox("easyQC couldn't restart as administrator. Right-click the script and choose 'Run as administrator' instead.")
 	ExitApp()
+}
+
+; print all: easyQC clicks the b&g logo itself for every checked roll, one at a time
+onCoresPrintAll(*) {
+	if (cores.printingAll) { ; the button says stop, the roll being printed still gets marked sent first
+		cores.stopRequested := true
+		cores.printAllButton.Enabled := false
+		return statusBar.SetText("Stopping after this roll...")
+	}
+	flushLogoClick()
+	count := 0, i := 0
+	while (i := cores.listGui.GetNext(i, "Checked"))
+		count++
+	if (count == 0)
+		return MsgBox(cores.rows.Length ? "No rolls are checked." : "Open a log sheet first.")
+	if (coreData.initials.gui.value == "")
+		return MsgBox("Type your initials in QC By first.")
+	if (coreData.logoX2.value == "" || coreData.logoW.value == "")
+		return MsgBox("Press 'set logo area' first, so easyQC knows where to click the b&g logo for you.")
+	if !(win := findLogoWindow())
+		return MsgBox("Can't find the b&g Label Preview window. Open it (at the same size as when the logo area was set), then try again.")
+	if isBlockedByAdmin(win)
+		return offerAdminRestart()
+	if (MsgBox(Format("Print core labels for {} roll{}?", count, (count == 1) ? "" : "s"), "easyQC", "OKCancel Icon?") != "OK")
+		return
+
+	cores.sentStack := []
+	setCoresPaused(false)
+	if !writeCoreRoll(cores.listGui.GetNext(0, "Checked"))
+		return
+	cores.printedAll := 0, cores.toPrintAll := count
+	setPrintingAll(true)
+	updateCoresStatus()
+	SetTimer(printAllClick, -300)
+}
+
+; click the logo for the roll in the csv, then give the b&g program time to read it before the next roll
+printAllClick() {
+	if (cores.stopRequested || !cores.current)
+		return stopPrintAll()
+	problem := clickLogo()
+	if (problem != "")
+		return stopPrintAll(problem)
+	SetTimer(printAllNext, -(IsInteger(coreData.delay.value) ? coreData.delay.value : 1500))
+}
+
+printAllNext() {
+	printed := cores.current
+	onLogoPrinted() ; marks it sent and writes the next checked roll
+	cores.printedAll += 1
+	if (cores.current == printed) ; the next roll couldn't be written, don't print this one again
+		return stopPrintAll()
+	if (cores.stopRequested || !cores.current)
+		return stopPrintAll()
+	updateCoresStatus()
+	SetTimer(printAllClick, -300)
+}
+
+stopPrintAll(problem := "") {
+	SetTimer(printAllClick, 0)
+	setPrintingAll(false)
+	updateCoresStatus()
+	if (Tab.value == cores.tabNum)
+		statusBar.SetText(cores.current ? Format("Stopped after {} of {} rolls", cores.printedAll, cores.toPrintAll)
+			: Format("Done, printed {} roll{}", cores.printedAll, (cores.printedAll == 1) ? "" : "s"))
+	if (problem != "")
+		MsgBox(problem)
+}
+
+setPrintingAll(on) {
+	cores.printingAll := on
+	cores.stopRequested := false
+	cores.printAllButton.Text := on ? "stop" : "print all"
+	cores.printAllButton.Enabled := true
+	for i, ctrl in cores.lockGuis
+		ctrl.Enabled := !on
+}
+
+; clicks the middle of the b&g logo like a person would, then puts the mouse back
+; returns "" when the b&g program has handled the click, otherwise what went wrong
+clickLogo() {
+	if !(win := findLogoWindow())
+		return "Can't find the b&g Label Preview window anymore."
+	if (WinGetMinMax(win) == -1)
+		WinRestore(win)
+	WinGetPos(&winX, &winY,,, win)
+	x := winX + (coreData.logoX1.value + coreData.logoX2.value) // 2
+	y := winY + (coreData.logoY1.value + coreData.logoY2.value) // 2
+	if (windowAt(x, y) != win) { ; bring the b&g window in front of whatever covers the logo
+		WinActivate(win)
+		WinMoveTop(win)
+		Sleep(300)
+		if (windowAt(x, y) != win)
+			return "Something is covering the b&g logo, so easyQC can't click it. Move it out of the way, then press print all again."
+	}
+	CoordMode("Mouse", "Screen")
+	MouseGetPos(&mouseX, &mouseY)
+	Click(x, y)
+	MouseMove(mouseX, mouseY, 0)
+	Sleep(200)
+	; the b&g window doesn't answer messages while it handles the click, so this waits until it's done
+	if !DllCall("SendMessageTimeout", "Ptr", win, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt", 0, "UInt", 60000, "Ptr*", 0) ; WM_NULL
+		return "The b&g program stopped responding. Check it and the printer, then press print all again."
+	return ""
+}
+
+; the top level window at a point on the screen
+windowAt(x, y) {
+	win := DllCall("WindowFromPoint", "Int64", (y << 32) | (x & 0xFFFFFFFF), "Ptr")
+	return DllCall("GetAncestor", "Ptr", win, "UInt", 2, "Ptr") ; GA_ROOT
 }
 
 changeCounter(item, direction, counterDigits := 3) {
@@ -1688,8 +1829,10 @@ onWheel(direction) {
 	Sleep(30) ;; limit script
 }
 
-#HotIf cores.current && !cores.paused
+#HotIf cores.current && !cores.paused && !cores.printingAll
 ~LButton Up:: onCoresClick()
+#HotIf cores.printingAll
+Esc:: onCoresPrintAll()
 
 #HotIf exeActive("cmd.exe", "WindowsTerminal.exe", "emacs.exe", "sublime_text.exe", paths.rfid_file.gui.value) or classActive("Notepad")
 ^1::onPrint()

@@ -8,6 +8,7 @@ Fills the b&g core label csv straight from the order's log sheet, using the `con
 2. Type your initials in **QC By**, uncheck any rolls you don't need, then press **start**.
 3. Click the b&g logo to print. About 1.5 seconds after each click easyQC marks that roll as sent and writes the next checked roll, so just keep clicking the logo.
 
+- **print all** prints every checked roll by itself: it clicks the b&g logo for one roll, waits until the b&g program has handled the click, marks the roll sent and goes on to the next. **stop** (or **Esc**) finishes the roll being printed, then stops. It needs the logo area set (once more if it was set before print all existed) and the Label Preview open and not covered
 - **↻** reads the log sheet again (e.g. after it was changed and synced)
 - the **all** box checks or unchecks every roll at once (it's gray when only some are checked)
 - **double-click** a roll to write only that roll (e.g. to reprint it with your initials)
