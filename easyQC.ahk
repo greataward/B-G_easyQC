@@ -1644,8 +1644,10 @@ printAllClick() {
 		}
 		if (problem == "") {
 			cores.jobsSeen := true
-			Loop 10 ; one click can send more than one job, wait until they stop coming
-				if !waitPrintJob(jobs, 500)
+			; one click can send more than one job, wait until they stop coming. this wait and the two
+			; 300ms timers also give the b&g program time after printing: clicked sooner it ignores the click
+			Loop 10
+				if !waitPrintJob(jobs, 1000)
 					break
 		}
 	}
@@ -1653,7 +1655,7 @@ printAllClick() {
 		stopWatchingPrintJobs(jobs)
 	if (problem != "")
 		return stopPrintAll(problem)
-	SetTimer(printAllNext, jobs ? -100 : -(IsInteger(coreData.delay.value) ? coreData.delay.value : 1500))
+	SetTimer(printAllNext, jobs ? -300 : -(IsInteger(coreData.delay.value) ? coreData.delay.value : 1500))
 }
 
 printAllNext() {
@@ -1665,7 +1667,7 @@ printAllNext() {
 	if (cores.stopRequested || !cores.current)
 		return stopPrintAll()
 	updateCoresStatus()
-	SetTimer(printAllClick, -100)
+	SetTimer(printAllClick, -300)
 }
 
 stopPrintAll(problem := "") {
